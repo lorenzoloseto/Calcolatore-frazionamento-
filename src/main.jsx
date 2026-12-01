@@ -1,3 +1,4 @@
+import "./fonts/fonts.css";
 import React from 'react'
 import ReactDOM from 'react-dom/client'
 import App, { ContoEconomicoPage, SpaccaTema } from './App.jsx'

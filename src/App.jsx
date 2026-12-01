@@ -48,8 +48,7 @@ const TRUSTPILOT_URL = "https://www.trustpilot.com/evaluate/lorenzoloseto.com";
 // (accesso, progetti, condivisioni NDA, admin): è quella che stava su
 // calcolatore-frazionamento.vercel.app, che ora rimanda al dominio (vedi main.jsx).
 //
-// LEAD MODE (lead magnet: wizard anonimo, gate email collegato a Kajabi prima dei
-// risultati, CTA verso il funnel MFIB, pixel) si attiva solo con ?lead nell'indirizzo.
+// Il wizard pubblico e il contatto facoltativo si attivano con ?lead nell’indirizzo.
 // I vecchi link di ads, mail e community (/calcolatore-frazionamento...) ci arrivano
 // da soli: il redirect del sito aggiunge ?lead=1.
 //
@@ -76,28 +75,15 @@ const APP_MODE = (() => {
   } catch { return true; }
 })();
 const LEAD_MODE = !isNative && !APP_MODE && typeof window !== "undefined";
-const LEAD_UTM = (() => {
-  if (typeof window === "undefined") return {};
-  try {
-    const p = new URLSearchParams(window.location.search);
-    const utm = {};
-    ["utm_source", "utm_medium", "utm_campaign", "utm_content", "utm_term"].forEach((k) => { const v = p.get(k); if (v) utm[k] = v; });
-    if (Object.keys(utm).length) { localStorage.setItem("ll_calc_utm", JSON.stringify(utm)); return utm; }
-    return JSON.parse(localStorage.getItem("ll_calc_utm") || "{}");
-  } catch { return {}; }
-})();
-// Pixel Meta + TikTok solo in LEAD_MODE (mai su vercel.app né dentro l'app iOS, né dentro l'app Spacca il Mattone)
-if (LEAD_MODE && !IN_SPACCA_APP && typeof document !== "undefined") {
-  /* eslint-disable */
-  !function(f,b,e,v,n,t,s){if(f.fbq)return;n=f.fbq=function(){n.callMethod?n.callMethod.apply(n,arguments):n.queue.push(arguments)};if(!f._fbq)f._fbq=n;n.push=n;n.loaded=!0;n.version="2.0";n.queue=[];t=b.createElement(e);t.async=!0;t.src=v;s=b.getElementsByTagName(e)[0];s.parentNode.insertBefore(t,s)}(window,document,"script","https://connect.facebook.net/en_US/fbevents.js");
-  window.fbq("init", "850911246223558");
-  window.fbq("track", "PageView");
-  !function(w,d,t){w.TiktokAnalyticsObject=t;var ttq=w[t]=w[t]||[];ttq.methods=["page","track","identify","instances","debug","on","off","once","ready","alias","group","enableCookie","disableCookie","holdConsent","revokeConsent","grantConsent"],ttq.setAndDefer=function(t,e){t[e]=function(){t.push([e].concat(Array.prototype.slice.call(arguments,0)))}};for(var i=0;i<ttq.methods.length;i++)ttq.setAndDefer(ttq,ttq.methods[i]);ttq.instance=function(t){for(var e=ttq._i[t]||[],n=0;n<ttq.methods.length;n++)ttq.setAndDefer(e,ttq.methods[n]);return e},ttq.load=function(e,n){var r="https://analytics.tiktok.com/i18n/pixel/events.js",o=n&&n.partner;ttq._i=ttq._i||{},ttq._i[e]=[],ttq._i[e]._u=r,ttq._t=ttq._t||{},ttq._t[e]=+new Date,ttq._o=ttq._o||{},ttq._o[e]=n||{};n=document.createElement("script");n.type="text/javascript",n.async=!0,n.src=r+"?sdkid="+e+"&lib="+t;e=document.getElementsByTagName("script")[0];e.parentNode.insertBefore(n,e)}}(window,document,"ttq");
-  window.ttq.load("CK4NBF3C77U7PQISJ0E0");
-  window.ttq.page();
-  // Microsoft Clarity — heatmap + registrazioni sessione (progetto "Calcolatore Frazionamento")
-  (function(c,l,a,r,i,t,y){c[a]=c[a]||function(){(c[a].q=c[a].q||[]).push(arguments)};t=l.createElement(r);t.async=1;t.src="https://www.clarity.ms/tag/"+i;y=l.getElementsByTagName(r)[0];y.parentNode.insertBefore(t,y)})(window,document,"clarity","script","xq1txwyr22");
-  /* eslint-enable */
+if (!isNative && !IN_SPACCA_APP && typeof document !== "undefined") {
+  try { localStorage.removeItem("ll_calc_utm"); } catch {}
+  for (const name of ["_fbp", "_fbc", "_ttp", "_tt_enable_cookie", "_clck", "_clsk"]) {
+    for (const domain of ["", `; Domain=${location.hostname}`, ...(location.hostname.endsWith(".lorenzoloseto.com") ? ["; Domain=lorenzoloseto.com"] : [])]) {
+      for (const path of ["/", "/calcolatore-economicoprofessional/"]) {
+        document.cookie = `${name}=; Path=${path}; Max-Age=0${domain}`;
+      }
+    }
+  }
 }
 
 const DB = {
@@ -253,9 +239,9 @@ const DB = {
     return data || [];
   },
   trackEvent(eventType, metadata = {}) {
-    if (IN_SPACCA_APP) return; // dentro l'app Spacca il Mattone non si registra l'uso (vedi IN_SPACCA_APP)
+    if (IN_SPACCA_APP || !["login", "register", "logout", "project_share", "link_share", "snapshot_view"].includes(eventType)) return;
     const userId = this._user?.id || null;
-    supabase.from("analytics_events").insert({ user_id: userId, event_type: eventType, metadata, session_id: SESSION_ID }).then(() => {}).catch(() => {});
+    supabase.from("analytics_events").insert({ user_id: userId, event_type: eventType, metadata: { ...(typeof metadata.method === "string" && { method: metadata.method }), ...(typeof metadata.nda === "boolean" && { nda: metadata.nda }) }, session_id: SESSION_ID }).then(() => {}).catch(() => {});
   },
 };
 
@@ -293,6 +279,7 @@ function PrivacyPolicyModal({ onClose }) {
           <li>Esecuzione delle analisi economiche immobiliari e salvataggio dei progetti;</li>
           <li>Condivisione dei progetti con soggetti terzi tramite link;</li>
           <li>Tracciamento degli accessi ai progetti condivisi, a tutela del titolare del progetto;</li>
+          <li>Gestione delle richieste di ricontatto o di esame del conto che ci invii.</li>
           <li>Adempimento di obblighi di legge.</li>
         </ul>
 
@@ -312,6 +299,7 @@ function PrivacyPolicyModal({ onClose }) {
         <p style={paragraph}>I dati personali non saranno diffusi. Potranno essere comunicati a:</p>
         <ul style={{ ...paragraph, paddingLeft: 20 }}>
           <li>Supabase Inc. (fornitore del servizio di database e autenticazione), i cui server sono situati nell'Unione Europea;</li>
+          <li>Web3Forms per inoltrare le richieste di ricontatto o di invio del conto che scegli di trasmettere al team.</li>
           <li>Soggetti autorizzati al trattamento in qualità di responsabili o incaricati.</li>
         </ul>
 
@@ -351,14 +339,14 @@ function PrivacyPolicyModal({ onClose }) {
 // ============================================================
 // COOKIE BANNER
 // ============================================================
-function CookieBanner({ onAccept, onShowPrivacy }) {
+function CookieBanner({ onClose, onShowPrivacy }) {
   return (
     <div className={isNative ? "cap-safe-bottom" : ""} style={{ position: "fixed", bottom: 0, left: 0, right: 0, zIndex: 9998, background: C.dark, padding: "14px 20px", display: "flex", alignItems: "center", justifyContent: "center", gap: 12, flexWrap: "wrap", boxShadow: "0 -2px 12px rgba(0,0,0,0.15)" }}>
       <p style={{ color: "rgba(255,255,255,0.85)", fontSize: 12, margin: 0, fontFamily: "-apple-system, sans-serif", lineHeight: 1.5, flex: 1, minWidth: 200 }}>
-        {LEAD_MODE ? "Questo sito utilizza cookie tecnici e cookie di marketing di terze parti (Meta, TikTok) per misurare le campagne pubblicitarie." : "Questo sito utilizza cookie tecnici necessari al funzionamento."}{" "}
+        Questo calcolatore usa strumenti tecnici per ricordare le preferenze e mantenere l’accesso.{" "}
         <span onClick={onShowPrivacy} style={{ color: C.accent, cursor: "pointer", textDecoration: "underline" }}>Informativa Privacy</span>
       </p>
-      <button onClick={onAccept} style={{ background: C.accent, color: "#FFF", border: "none", borderRadius: 4, padding: "8px 20px", fontWeight: 600, fontSize: 12, cursor: "pointer", fontFamily: "-apple-system, sans-serif", whiteSpace: "nowrap" }}>OK, accetto</button>
+      <button onClick={onClose} style={{ background: C.accent, color: "#FFF", border: "none", borderRadius: 4, padding: "8px 20px", fontWeight: 600, fontSize: 12, cursor: "pointer", fontFamily: "-apple-system, sans-serif", whiteSpace: "nowrap" }}>Chiudi</button>
     </div>
   );
 }
@@ -595,7 +583,6 @@ const C = SPACCA ? {
 export function SpaccaTema() {
   if (!SPACCA) return null;
   return <style>{`
-    @import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700;800&family=Manrope:wght@600;700;800&display=swap');
     body { background: #25151b !important; }
     body, body * { font-family: 'DM Sans', -apple-system, Arial, sans-serif !important; }
     h1, h2, h3, h4 { font-family: Manrope, 'DM Sans', Arial, sans-serif !important; letter-spacing: -0.3px; }
@@ -983,35 +970,33 @@ function AuthInput({ label, type = "text", value, onChange, placeholder, autoFoc
 }
 
 // ============================================================
-// LEAD GATE MODAL — capture email → Kajabi prima dei risultati
+// RISULTATI DEL CALCOLO E RICHIESTA FACOLTATIVA DI RICONTATTO
 // ============================================================
-function LeadGateModal({ form, setForm, error, submitting, privacy, setPrivacy, onSubmit, onClose, onShowPrivacy }) {
+function LeadGateModal({ form, setForm, error, submitting, privacy, setPrivacy, onSubmit, onSkip, onClose, onShowPrivacy }) {
   return (
     <div onClick={(e) => { if (e.target === e.currentTarget) onClose(); }} style={{ position: "fixed", inset: 0, background: `rgba(${NAVY_RGB},0.85)`, backdropFilter: "blur(4px)", zIndex: 5000, display: "flex", alignItems: "center", justifyContent: "center", padding: 16, overflowY: "auto" }}>
-      <div onKeyDown={(e) => { e.stopPropagation(); if (e.key === "Enter" && !submitting) onSubmit(); }} style={{ background: "#FFF", borderRadius: 12, maxWidth: 440, width: "100%", boxSizing: "border-box", padding: "28px 24px", position: "relative", boxShadow: "0 20px 60px rgba(0,0,0,0.4)" }}>
+      <div onKeyDown={(e) => { e.stopPropagation(); if (e.key === "Enter" && e.target.tagName === "INPUT" && !submitting) onSubmit(); }} style={{ background: "#FFF", borderRadius: 12, maxWidth: 440, width: "100%", boxSizing: "border-box", padding: "28px 24px", position: "relative", boxShadow: "0 20px 60px rgba(0,0,0,0.4)" }}>
         <button onClick={onClose} aria-label="Chiudi" style={{ position: "absolute", top: 12, right: 12, background: "none", border: "none", color: "#9AA7B8", fontSize: 22, cursor: "pointer", lineHeight: 1, padding: 4 }}>×</button>
         <div style={{ height: 6, background: "#EEE", borderRadius: 3, marginBottom: 6 }}>
           <div style={{ height: 6, width: "90%", background: C.accent, borderRadius: 3 }} />
         </div>
         <div style={{ color: C.accent, fontSize: 11, fontWeight: 700, letterSpacing: 1.5, textTransform: "uppercase", fontFamily: "-apple-system, sans-serif", marginBottom: 16 }}>Analisi completata al 90%</div>
         <h2 style={{ color: C.dark, fontSize: 22, fontWeight: 700, lineHeight: 1.3, margin: "0 0 8px", fontFamily: "'Georgia', serif" }}>I tuoi risultati sono pronti</h2>
-        <p style={{ color: C.textMid, fontSize: 14, lineHeight: 1.5, margin: "0 0 20px", fontFamily: "-apple-system, sans-serif" }}>Inserisci i tuoi dati: ti mostriamo subito <strong>margine, ROI e analisi scenari</strong> della tua operazione.</p>
+        <p style={{ color: C.textMid, fontSize: 14, lineHeight: 1.5, margin: "0 0 20px", fontFamily: "-apple-system, sans-serif" }}>Puoi vedere subito margine, ROI e scenari. Se vuoi parlarne con il team, lascia nome ed email per ricevere una risposta sulla tua operazione.</p>
         <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
           <input type="text" value={form.nome} onChange={(e) => setForm((f) => ({ ...f, nome: e.target.value }))} placeholder="Nome e cognome" autoComplete="name" autoFocus
             style={{ width: "100%", boxSizing: "border-box", background: "#F7F9FB", border: "2px solid #D8E0E8", borderRadius: 8, color: C.dark, fontSize: 16, fontWeight: 600, padding: "13px 14px", outline: "none", fontFamily: "-apple-system, sans-serif" }} />
           <input type="email" value={form.email} onChange={(e) => setForm((f) => ({ ...f, email: e.target.value }))} placeholder="La tua email" inputMode="email" autoCapitalize="none" autoComplete="email"
             style={{ width: "100%", boxSizing: "border-box", background: "#F7F9FB", border: "2px solid #D8E0E8", borderRadius: 8, color: C.dark, fontSize: 16, fontWeight: 600, padding: "13px 14px", outline: "none", fontFamily: "-apple-system, sans-serif" }} />
-          <input type="tel" value={form.telefono} onChange={(e) => setForm((f) => ({ ...f, telefono: e.target.value }))} placeholder="Numero di telefono" inputMode="tel" autoComplete="tel"
-            style={{ width: "100%", boxSizing: "border-box", background: "#F7F9FB", border: "2px solid #D8E0E8", borderRadius: 8, color: C.dark, fontSize: 16, fontWeight: 600, padding: "13px 14px", outline: "none", fontFamily: "-apple-system, sans-serif" }} />
           <label style={{ display: "flex", alignItems: "flex-start", gap: 8, cursor: "pointer", fontFamily: "-apple-system, sans-serif" }}>
             <input type="checkbox" checked={privacy} onChange={(e) => setPrivacy(e.target.checked)} style={{ marginTop: 3, flexShrink: 0 }} />
-            <span style={{ color: C.textMid, fontSize: 12, lineHeight: 1.4 }}>Accetto l'<span onClick={(e) => { e.preventDefault(); onShowPrivacy(); }} style={{ textDecoration: "underline", cursor: "pointer" }}>informativa privacy</span> e acconsento a ricevere contenuti su investimenti immobiliari.</span>
+            <span style={{ color: C.textMid, fontSize: 12, lineHeight: 1.4 }}>Ho preso visione dell’<button type="button" onClick={onShowPrivacy} style={{ textDecoration: "underline", background: "none", border: 0, color: "inherit", font: "inherit", cursor: "pointer" }}>informativa privacy</button>.</span>
           </label>
           {error && <div style={{ background: "#FDECEC", border: "1px solid #F5C6C6", borderRadius: 6, color: "#B3261E", fontSize: 13, padding: "10px 12px", fontFamily: "-apple-system, sans-serif" }}>{error}</div>}
           <button onClick={onSubmit} disabled={submitting} style={{ background: C.accent, color: "#FFF", border: "none", borderRadius: 8, padding: "15px 20px", fontWeight: 700, fontSize: 16, cursor: submitting ? "wait" : "pointer", fontFamily: "-apple-system, sans-serif", opacity: submitting ? 0.7 : 1, boxShadow: `0 4px 16px rgba(${ACCENT_RGB},0.35)` }}>
-            {submitting ? "Un attimo..." : "Mostrami i risultati →"}
+            {submitting ? "Invio in corso…" : "Chiedi un ricontatto"}
           </button>
-          <p style={{ color: C.textLight, fontSize: 12, textAlign: "center", margin: 0, fontFamily: "-apple-system, sans-serif" }}>Riceverai anche il video gratuito di Lorenzo.</p>
+          <button type="button" onClick={onSkip} disabled={submitting} style={{ minHeight: 44, background: "#FFF", borderRadius: 8, border: `1px solid ${C.accent}`, color: C.dark, fontWeight: 700, cursor: "pointer" }}>Mostrami i risultati</button>
         </div>
       </div>
     </div>
@@ -2110,7 +2095,7 @@ export function ContoEconomicoPage() {
 
   useEffect(() => {
     document.title = `Conto Economico Immobiliare — ${SPACCA ? "Spacca il Mattone" : "Lorenzo Loseto"}`;
-    DB.trackEvent("page_view", { path: window.location.pathname, page: "conto-economico", ...LEAD_UTM });
+    DB.trackEvent("page_view", { path: window.location.pathname, page: "conto-economico" });
     const h = () => setIsMobile(window.innerWidth < 640);
     window.addEventListener("resize", h);
     return () => window.removeEventListener("resize", h);
@@ -2173,7 +2158,7 @@ export function ContoEconomicoPage() {
   useEffect(() => {
     if (!ready || trackedRef.current) return;
     trackedRef.current = true;
-    DB.trackEvent("conto_economico_calc", { citta: f.citta.trim(), prezzo_eur: prezzo, metratura_mq: mq, tipo: f.tipoAcquisto, investimento_eur: Math.round(investimento), ...LEAD_UTM });
+    DB.trackEvent("conto_economico_calc", { citta: f.citta.trim(), prezzo_eur: prezzo, metratura_mq: mq, tipo: f.tipoAcquisto, investimento_eur: Math.round(investimento) });
   }, [ready]);
 
   // Riepilogo in testo semplice: è il corpo della mail che arriva a Lorenzo.
@@ -2210,15 +2195,9 @@ export function ContoEconomicoPage() {
     if (!citta) return setInvState({ sending: false, sent: false, error: "Indica la città dell'immobile (primo campo in alto)" });
     if (!nome) return setInvState({ sending: false, sent: false, error: "Inserisci il tuo nome" });
     if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return setInvState({ sending: false, sent: false, error: "Inserisci un'email valida" });
-    if (!inv.privacy) return setInvState({ sending: false, sent: false, error: "Devi accettare l'informativa privacy per inviare" });
+    if (!inv.privacy) return setInvState({ sending: false, sent: false, error: "Conferma di aver preso visione dell’informativa privacy" });
     setInvState({ sending: true, sent: false, error: "" });
     const riepilogo = riepilogoTesto();
-    const payload = {
-      nome, email, telefono, note, citta, link_annuncio: linkAnnuncio, landing: "conto-economico-immobiliare", timestamp: new Date().toISOString(),
-      prezzo_eur: prezzo, metratura_mq: mq, tipo_acquisto: f.tipoAcquisto, rendita_eur: renditaUsata, rendita_stimata: rendita <= 0, rendita_tasso_mq: stimaRendita.tasso, rendita_zona: stimaRendita.dove,
-      rist_mq_eur: ristMq, vendita_mq_eur: vendMq, investimento_eur: Math.round(investimento),
-      margine_lordo_eur: Math.round(margine), tasse_vendita_eur: Math.round(tasseVendita), margine_eur: Math.round(margineNetto), roi_pct: (roi * 100).toFixed(1), ...LEAD_UTM,
-    };
     try {
       const res = await fetch("https://api.web3forms.com/submit", {
         method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json" },
@@ -2226,14 +2205,12 @@ export function ContoEconomicoPage() {
           access_key: "bf3b6b30-9edb-4998-bfd2-e89215260f58",
           subject: `[Conto economico] ${nome} — ${citta}, ${fmtEur(prezzo)}, ${fmtMq(mq)}`,
           from_name: "Conto Economico Immobiliare", replyto: email,
-          name: nome, email, telefono: telefono || "-", citta, link_annuncio: linkAnnuncio || "-",
+          name: nome, email, telefono: telefono || "-", informativa_versione: "2026-12-01", presa_visione_il: new Date().toISOString(), citta, link_annuncio: linkAnnuncio || "-",
           message: riepilogo + (note ? `\n\nNOTE DI ${nome.toUpperCase()}:\n${note}` : "") + "\n\nInviato da lorenzoloseto.com/conto-economicofacile",
-          ...Object.fromEntries(Object.entries(LEAD_UTM)),
         }),
       });
       const j = await res.json().catch(() => ({}));
       if (!res.ok || j.success === false) throw new Error(j.message || "invio fallito");
-      DB.trackEvent("conto_economico_invio", payload);
       setInvState({ sending: false, sent: true, error: "" });
     } catch (e) {
       setInvState({ sending: false, sent: false, error: "Errore nell'invio. Riprova tra poco o scrivi a info@lorenzoloseto.com" });
@@ -2372,7 +2349,7 @@ export function ContoEconomicoPage() {
                         <textarea value={inv.note} onChange={(e) => updInv("note", e.target.value)} placeholder="Due righe sull'operazione: dove si trova, cosa vorresti farci (facoltativo)" rows={3} style={{ ...invInp, resize: "vertical", fontWeight: 500, lineHeight: 1.4 }} />
                         <label style={{ display: "flex", alignItems: "flex-start", gap: 8, cursor: "pointer" }}>
                           <input type="checkbox" checked={inv.privacy} onChange={(e) => updInv("privacy", e.target.checked)} style={{ marginTop: 3, flexShrink: 0, accentColor: SPACCA ? C.accent : undefined }} />
-                          <span style={{ color: C.textMid, fontSize: 12, lineHeight: 1.4 }}>Accetto l'<span onClick={(e) => { e.preventDefault(); setShowPrivacy(true); }} style={{ textDecoration: "underline", cursor: "pointer" }}>informativa privacy</span>: i dati servono solo a leggere il conto economico e ricontattarti in merito.</span>
+                          <span style={{ color: C.textMid, fontSize: 12, lineHeight: 1.4 }}>Ho preso visione dell’<span onClick={(e) => { e.preventDefault(); setShowPrivacy(true); }} style={{ textDecoration: "underline", cursor: "pointer" }}>informativa privacy</span>: i dati servono solo a leggere il conto economico e ricontattarti in merito.</span>
                         </label>
                         {invState.error && <div style={{ background: "#FDECEC", border: "1px solid #F5C6C6", borderRadius: 6, color: "#B3261E", fontSize: 13, padding: "10px 12px" }}>{invState.error}</div>}
                         <button onClick={inviaConto} disabled={invState.sending} style={{ background: C.accent, color: "#FFF", border: "none", borderRadius: 8, padding: "14px 18px", fontWeight: 700, fontSize: 15, cursor: invState.sending ? "wait" : "pointer", fontFamily: CE_SANS, opacity: invState.sending ? 0.7 : 1, boxShadow: `0 4px 16px rgba(${ACCENT_RGB},0.35)` }}>
@@ -2398,7 +2375,7 @@ export function ContoEconomicoPage() {
       </div>
 
       {showPrivacy && <PrivacyPolicyModal onClose={() => setShowPrivacy(false)} />}
-      {!cookieOk && !IN_SPACCA_APP && <CookieBanner onAccept={() => { try { localStorage.setItem("cookie_consent", "1"); } catch {} setCookieOk(true); }} onShowPrivacy={() => setShowPrivacy(true)} />}
+      {!cookieOk && !IN_SPACCA_APP && <CookieBanner onClose={() => { try { localStorage.setItem("cookie_consent", "1"); } catch {} setCookieOk(true); }} onShowPrivacy={() => setShowPrivacy(true)} />}
     </div>
   );
 }
@@ -2704,7 +2681,7 @@ export default function App() {
   // LEAD MODE STATE
   const [leadCaptured, setLeadCaptured] = useState(() => LEAD_MODE && localStorage.getItem("ll_lead_captured") === "1");
   const [showLeadGate, setShowLeadGate] = useState(false);
-  const [leadForm, setLeadForm] = useState({ nome: "", email: "", telefono: "" });
+  const [leadForm, setLeadForm] = useState({ nome: "", email: "" });
   const [leadError, setLeadError] = useState("");
   const [leadSubmitting, setLeadSubmitting] = useState(false);
   const [leadPrivacy, setLeadPrivacy] = useState(false);
@@ -2864,9 +2841,9 @@ export default function App() {
   // LEAD MODE — atterraggio: un evento per sessione (denominatore del funnel).
   useEffect(() => {
     if (!LEAD_MODE || __sharedId) return;
-    DB.trackEvent("page_view", { path: window.location.pathname, ...LEAD_UTM });
+    DB.trackEvent("page_view", { path: window.location.pathname });
   }, []);
-  // LEAD MODE — persistenza dati wizard + submit gate verso Kajabi/Zapier/Web3Forms
+  // LEAD MODE — persistenza del wizard e richiesta facoltativa di ricontatto
   useEffect(() => {
     if (!LEAD_MODE) return;
     try { localStorage.setItem("ll_calc_state", JSON.stringify({ data, scenari, comparabili, ristItems })); } catch {}
@@ -2885,66 +2862,37 @@ export default function App() {
   }, [showDash, piano]);
   const openLeadGate = () => {
     setShowLeadGate(true);
-    if (typeof window.fbq !== "undefined") window.fbq("track", "InitiateCheckout");
+  };
+  const openPublicResults = (contactRequested = false) => {
+    try { localStorage.setItem("ll_lead_captured", "1"); } catch {}
+    setLeadCaptured(true);
+    setJustCaptured(contactRequested);
+    setShowLeadGate(false);
+    animTo(() => { setShowDash(true); window._stepEnteredAt = Date.now(); });
   };
   const handleLeadSubmit = async () => {
+    if (leadSubmitting) return;
     setLeadError("");
-    const nome = leadForm.nome.trim(), email = leadForm.email.trim(), telefono = (leadForm.telefono || "").trim();
+    const nome = leadForm.nome.trim(), email = leadForm.email.trim();
     if (!nome) { setLeadError("Inserisci nome e cognome"); return; }
-    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { setLeadError("Inserisci un'email valida"); return; }
-    if (!telefono || telefono.replace(/\D/g, "").length < 8) { setLeadError("Inserisci un numero di telefono valido"); return; }
-    if (!leadPrivacy) { setLeadError("Devi accettare l'informativa privacy per proseguire"); return; }
+    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { setLeadError("Inserisci un’email valida"); return; }
+    if (!leadPrivacy) { setLeadError("Conferma di aver preso visione dell’informativa privacy"); return; }
     setLeadSubmitting(true);
     try {
-      const payload = {
-        nome, email, telefono, landing: "calcolatore-frazionamento", timestamp: new Date().toISOString(),
-        citta: data.citta || "", indirizzo: [data.via, data.civico].filter(Boolean).join(" "),
-        metratura_mq: data.metratura, unita: data.numUnita, durata_mesi: data.durataOp,
-        investimento_eur: Math.round(calc.inv), margine_eur: Math.round(calc.margine),
-        roi_pct: (calc.roi * 100).toFixed(1), roi_annuo_pct: (calc.roiAnn * 100).toFixed(1),
-        ...LEAD_UTM,
-      };
-      // 1. Kajabi form "Video Gratuito MFIB" (URLSearchParams = simple request, no preflight CORS)
-      const kajabiParams = new URLSearchParams();
-      kajabiParams.append("form_submission[name]", nome);
-      kajabiParams.append("form_submission[email]", email);
-      if (telefono) kajabiParams.append("form_submission[phone]", telefono);
-      fetch("https://lorenzo-loseto.mykajabi.com/forms/2149582625/form_submissions", {
-        method: "POST", mode: "no-cors", headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        body: kajabiParams.toString(), keepalive: true,
-      });
-      // 2. Zapier webhook (Google Sheets + dati calcolo per pre-qualifica)
-      const zapParams = new URLSearchParams();
-      Object.entries(payload).forEach(([k, v]) => zapParams.append(k, String(v ?? "")));
-      fetch("https://hooks.zapier.com/hooks/catch/22684503/4o0o06b/", {
-        method: "POST", mode: "no-cors", headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        body: zapParams.toString(), keepalive: true,
-      });
-      // 3. Web3Forms (backup email)
-      fetch("https://api.web3forms.com/submit", {
+      const response = await fetch("https://api.web3forms.com/submit", {
         method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json" },
-        body: JSON.stringify({ access_key: "8d4a8f3b-2c1d-4e5f-a1b2-c3d4e5f6a7b8", subject: "[Calcolatore Frazionamento] Nuovo lead — " + nome, from_name: "Calcolatore Frazionamento", ...payload }),
-        keepalive: true,
+        body: JSON.stringify({
+          access_key: "bf3b6b30-9edb-4998-bfd2-e89215260f58", subject: "[Calcolatore] Richiesta di ricontatto", from_name: "Calcolatore Economico",
+          name: nome, email, replyto: email,
+          message: "Il visitatore chiede di essere ricontattato per parlare della propria analisi.",
+          informativa_versione: "2026-12-01", presa_visione_il: new Date().toISOString(),
+        }),
       });
-      // Thank-you page: cambia l'URL in /calcolatore-economicoprofessional/grazie così
-      // Francesco può creare una custom conversion Meta basata su URL.
-      try {
-        const grazie = (import.meta.env.BASE_URL || "/").replace(/\/$/, "") + "/grazie";
-        window.history.replaceState({}, "", grazie + window.location.search);
-      } catch {}
-      DB.trackEvent("lead_capture", payload);
-      // PageView sul nuovo URL /grazie (per la conversione URL-based) + evento Lead
-      if (typeof window.fbq !== "undefined") { window.fbq("track", "PageView"); window.fbq("track", "Lead"); }
-      if (typeof window.ttq !== "undefined") { window.ttq.page(); window.ttq.track("CompleteRegistration"); }
-      localStorage.setItem("ll_lead_captured", "1");
-      setLeadCaptured(true);
-      setJustCaptured(true);
-      setShowLeadGate(false);
-      animTo(() => { setShowDash(true); window._stepEnteredAt = Date.now(); });
-    } catch (err) {
-      setLeadError("Errore nell'invio. Riprova o scrivi a info@lorenzoloseto.com");
-    }
-    setLeadSubmitting(false);
+      if (!response.ok || !(await response.json()).success) throw new Error("Invio non riuscito");
+      openPublicResults(true);
+    } catch {
+      setLeadError("Richiesta non inviata. Puoi comunque vedere i risultati o scriverci a info@lorenzoloseto.com.");
+    } finally { setLeadSubmitting(false); }
   };
   // Landing: responsive
   useEffect(() => { const h = () => setIsMobile(window.innerWidth < 768); window.addEventListener("resize", h); return () => window.removeEventListener("resize", h); }, []);
@@ -3890,7 +3838,7 @@ export default function App() {
           </div>
         </div>
         {showPrivacy && <PrivacyPolicyModal onClose={() => setShowPrivacy(false)} />}
-        {!cookieBannerDismissed && <CookieBanner onAccept={() => { localStorage.setItem("cookie_consent", "1"); setCookieBannerDismissed(true); }} onShowPrivacy={() => setShowPrivacy(true)} />}
+        {!cookieBannerDismissed && <CookieBanner onClose={() => { localStorage.setItem("cookie_consent", "1"); setCookieBannerDismissed(true); }} onShowPrivacy={() => setShowPrivacy(true)} />}
       </div>
     );
   }
@@ -3982,7 +3930,7 @@ export default function App() {
         </div>
         {showPrivacy && <PrivacyPolicyModal onClose={() => setShowPrivacy(false)} />}
         {showTos && <TosModal onClose={() => setShowTos(false)} />}
-        {!cookieBannerDismissed && <CookieBanner onAccept={() => { localStorage.setItem("cookie_consent", "1"); setCookieBannerDismissed(true); }} onShowPrivacy={() => setShowPrivacy(true)} />}
+        {!cookieBannerDismissed && <CookieBanner onClose={() => { localStorage.setItem("cookie_consent", "1"); setCookieBannerDismissed(true); }} onShowPrivacy={() => setShowPrivacy(true)} />}
       </div>
     );
   }
@@ -4013,7 +3961,7 @@ export default function App() {
             </button>
           </div>
         </div>
-        {!cookieBannerDismissed && <CookieBanner onAccept={() => { localStorage.setItem("cookie_consent", "1"); setCookieBannerDismissed(true); }} onShowPrivacy={() => setShowPrivacy(true)} />}
+        {!cookieBannerDismissed && <CookieBanner onClose={() => { localStorage.setItem("cookie_consent", "1"); setCookieBannerDismissed(true); }} onShowPrivacy={() => setShowPrivacy(true)} />}
       </div>
     );
   }
@@ -4040,7 +3988,7 @@ export default function App() {
           </div>
           <button onClick={handleUpdatePassword} style={btnPrimary}>Salva nuova password</button>
         </div>
-        {!cookieBannerDismissed && <CookieBanner onAccept={() => { localStorage.setItem("cookie_consent", "1"); setCookieBannerDismissed(true); }} onShowPrivacy={() => setShowPrivacy(true)} />}
+        {!cookieBannerDismissed && <CookieBanner onClose={() => { localStorage.setItem("cookie_consent", "1"); setCookieBannerDismissed(true); }} onShowPrivacy={() => setShowPrivacy(true)} />}
       </div>
     );
   }
@@ -4276,7 +4224,7 @@ export default function App() {
         {shareLinkModal}
         {/* GDPR: Privacy Modal + Cookie Banner */}
         {showPrivacy && <PrivacyPolicyModal onClose={() => setShowPrivacy(false)} />}
-        {!cookieBannerDismissed && <CookieBanner onAccept={() => { localStorage.setItem("cookie_consent", "1"); setCookieBannerDismissed(true); }} onShowPrivacy={() => setShowPrivacy(true)} />}
+        {!cookieBannerDismissed && <CookieBanner onClose={() => { localStorage.setItem("cookie_consent", "1"); setCookieBannerDismissed(true); }} onShowPrivacy={() => setShowPrivacy(true)} />}
       </div>
     );
   }
@@ -4396,10 +4344,10 @@ export default function App() {
           </button>
         </div>
         {step > 0 && step < STEPS.length - 1 && <div style={{ textAlign: "center", paddingBottom: 20 }}><button onClick={goNext} style={{ background: "none", border: "none", color: C.textLight, fontSize: 12, cursor: "pointer", fontFamily: "-apple-system, sans-serif", textDecoration: "underline" }}>Salta questa domanda</button></div>}
-        {showLeadGate && <LeadGateModal form={leadForm} setForm={setLeadForm} error={leadError} submitting={leadSubmitting} privacy={leadPrivacy} setPrivacy={setLeadPrivacy} onSubmit={handleLeadSubmit} onClose={() => setShowLeadGate(false)} onShowPrivacy={() => setShowPrivacy(true)} />}
+        {showLeadGate && <LeadGateModal form={leadForm} setForm={setLeadForm} error={leadError} submitting={leadSubmitting} privacy={leadPrivacy} setPrivacy={setLeadPrivacy} onSubmit={handleLeadSubmit} onSkip={() => openPublicResults()} onClose={() => setShowLeadGate(false)} onShowPrivacy={() => setShowPrivacy(true)} />}
         {/* GDPR: Privacy Modal + Cookie Banner */}
         {showPrivacy && <PrivacyPolicyModal onClose={() => setShowPrivacy(false)} />}
-        {!cookieBannerDismissed && <CookieBanner onAccept={() => { localStorage.setItem("cookie_consent", "1"); setCookieBannerDismissed(true); }} onShowPrivacy={() => setShowPrivacy(true)} />}
+        {!cookieBannerDismissed && <CookieBanner onClose={() => { localStorage.setItem("cookie_consent", "1"); setCookieBannerDismissed(true); }} onShowPrivacy={() => setShowPrivacy(true)} />}
       </div>
     );
   }
@@ -4489,7 +4437,7 @@ export default function App() {
           <div style={{ background: C.greenBg, border: "1px solid #B8DFC9", borderLeft: `4px solid ${C.green}`, borderRadius: 6, padding: "12px 16px", marginBottom: 14, display: "flex", alignItems: "center", gap: 10 }}>
             <span style={{ color: C.green, fontSize: 20, fontWeight: 700, lineHeight: 1 }}>✓</span>
             <div style={{ color: C.dark, fontSize: 14, fontFamily: "-apple-system, sans-serif", lineHeight: 1.4 }}>
-              <strong>Sei dentro.</strong> Ti abbiamo inviato il video strategico gratuito via email — controlla anche lo spam. Intanto ecco la tua analisi.
+              <strong>Richiesta di ricontatto inviata.</strong> Nel frattempo puoi consultare la tua analisi.
             </div>
           </div>
         )}
@@ -5192,7 +5140,7 @@ export default function App() {
       {shareLinkModal}
       {/* GDPR: Privacy Modal + Cookie Banner */}
       {showPrivacy && <PrivacyPolicyModal onClose={() => setShowPrivacy(false)} />}
-      {!cookieBannerDismissed && <CookieBanner onAccept={() => { localStorage.setItem("cookie_consent", "1"); setCookieBannerDismissed(true); }} onShowPrivacy={() => setShowPrivacy(true)} />}
+      {!cookieBannerDismissed && <CookieBanner onClose={() => { localStorage.setItem("cookie_consent", "1"); setCookieBannerDismissed(true); }} onShowPrivacy={() => setShowPrivacy(true)} />}
     </div>
   );
 }
