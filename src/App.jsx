@@ -15,17 +15,22 @@ import { App as CapApp } from "@capacitor/app";
 // ============================================================
 const SB_URL = "https://hyfktrxffwdnawbvfajr.supabase.co";
 const SB_KEY = "sb_publishable_uJdFDJ4lGsrGdrqmu-NmdQ_7Dy2WVfb";
-const supabase = createClient(SB_URL, SB_KEY);
 const isNative = Capacitor.isNativePlatform();
 // Dentro l'app Spacca il Mattone (21 nov 2026): l'app apre il conto economico in una sua pagina interna per chi non ha un account
 // e si presenta con "SpaccaApp" nello user agent (per le prove: ?spaccaapp=1). Lì niente pixel pubblicitari, niente avviso cookie
 // e niente contatori d'uso: ad Apple l'app dichiara di non tracciare e di non registrare come viene usata.
 const IN_SPACCA_APP = typeof window !== "undefined" && (/SpaccaApp/.test(window.navigator.userAgent || "") || /[?&]spaccaapp=1/.test(window.location.search));
+// Il calcolatore integrato legge la stessa sessione della Community. Solo l'app la rinnova.
+const COMMUNITY_APP = IN_SPACCA_APP && window.location.hostname === "spaccailmattone.lorenzoloseto.com";
+const supabase = createClient(SB_URL, SB_KEY, COMMUNITY_APP
+  ? { auth: { autoRefreshToken: false, detectSessionInUrl: false } }
+  : undefined);
 const COLLABORAZIONE = (() => {
   const params = new URLSearchParams(window.location.search);
   const id = params.get("collaborazione");
   return !params.has("s") && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id || "") ? id : null;
 })();
+const ACCESSO_APP = IN_SPACCA_APP && (COMMUNITY_APP || !!COLLABORAZIONE) && !new URLSearchParams(location.search).has("s");
 const ritornoOAuth = () => {
   const url = new URL(window.location.pathname, window.location.origin);
   if (COLLABORAZIONE) {
@@ -58,6 +63,7 @@ const TRUSTPILOT_URL = "https://www.trustpilot.com/evaluate/lorenzoloseto.com";
 // ============================================================
 const APP_MODE = (() => {
   if (isNative || typeof window === "undefined") return false;
+  if (ACCESSO_APP) return true;
   try {
     const q = new URLSearchParams(window.location.search);
     // Chi ha già fatto l'accesso vede sempre l'app completa, anche se arriva da un vecchio
@@ -2411,7 +2417,7 @@ export function ContoEconomicoPage() {
           <br />
           Strumento a solo titolo di studio: stime indicative, non dati certi, nessuna consulenza fiscale o d'investimento. <PrivacyLink onClick={() => setShowPrivacy(true)} />
           <br />
-          Vuoi l'analisi completa con computo lavori e scenari? <a href={fullCalcUrl} onClick={() => DB.trackEvent("conto_economico_cta_click", { where: "footer" })} style={{ color: C.accent }}>Calcolatore Economico Professional</a>
+          {!IN_SPACCA_APP && <>Vuoi l'analisi completa con computo lavori e scenari? <a href={fullCalcUrl} onClick={() => DB.trackEvent("conto_economico_cta_click", { where: "footer" })} style={{ color: C.accent }}>Calcolatore Economico Professional</a></>}
         </div>
       </div>
 
@@ -2423,7 +2429,7 @@ export function ContoEconomicoPage() {
 
 export default function App() {
   // AUTH STATE
-  const [user, setUser] = useState(() => DB.getUser());
+  const [user, setUser] = useState(() => ACCESSO_APP ? null : DB.getUser());
   const [archive, setArchive] = useState(null);
   const [revision, setRevision] = useState(0);
   const reloadArchive = () => setRevision(n => n + 1);
@@ -2459,7 +2465,7 @@ export default function App() {
         };
         DB._user = u;
         DB._wasAuthenticated = true;
-        DB.ensureProfile(u);
+        if (!ACCESSO_APP) DB.ensureProfile(u);
         setUser(u);
         setShowLanding(false);
         // Se è un recovery, NON mandare a projects — mostra il form nuova password
@@ -2499,7 +2505,7 @@ export default function App() {
           email: session.user.email,
         };
         DB._user = u;
-        DB.ensureProfile(u);
+        if (!ACCESSO_APP) DB.ensureProfile(u);
         setUser(u);
         setShowLanding(false);
         // Vai a projects e logga il login solo se l'utente non era già autenticato
@@ -2667,7 +2673,7 @@ export default function App() {
     return () => { attivo = false; };
   }, [user?.id, tentativoContoCollab]);
   useEffect(() => {
-    if (!COLLABORAZIONE || !IN_SPACCA_APP || user) return;
+    if (!ACCESSO_APP || user) return;
     const avviso = setTimeout(() => window.ReactNativeWebView?.postMessage("serve-accesso"), 1500);
     return () => clearTimeout(avviso);
   }, [user]);
@@ -2715,7 +2721,7 @@ export default function App() {
   const [expandedVisitors, setExpandedVisitors] = useState({});
   // LANDING STATE
   const [showLanding, setShowLanding] = useState(() => {
-    if (COLLABORAZIONE || ARCHIVIO) return false;
+    if (ACCESSO_APP || COLLABORAZIONE || ARCHIVIO) return false;
     if (LEAD_MODE && !__sharedId) {
       try { if (localStorage.getItem("ll_lead_captured") === "1" && localStorage.getItem("ll_calc_state")) return false; } catch {}
     }
@@ -2872,6 +2878,11 @@ export default function App() {
       setSwitching(false);
       alert("Non riesco a cambiare account. Controlla la connessione e riprova.");
     }
+  };
+  const handleLogo = () => {
+    if (!ACCESSO_APP) setShowLanding(true);
+    else if (COLLABORAZIONE) location.assign(URL_CHAT_COLLAB);
+    else setAuthScreen("projects");
   };
   const handleLandingCTA = (goToAuth = false) => {
     setShowLanding(false);
@@ -3053,7 +3064,8 @@ export default function App() {
     const res = await conRitento(() => saveProjectSnapshot(pid, nome, d, sc, comp, rist, senzaNda));
     setShareLinkLoading(false);
     if (res.ok) {
-      const base = isNative ? WEB_ORIGIN : `${window.location.origin}${import.meta.env.BASE_URL || "/"}`;
+      // Il destinatario apre il link pubblico, anche se il mittente usa la WebView privata.
+      const base = COMMUNITY_APP ? "https://www.lorenzoloseto.com/calcolatore-economicoprofessional/" : isNative ? WEB_ORIGIN : `${window.location.origin}${import.meta.env.BASE_URL || "/"}`;
       setShareAsk(null);
       setShareLinkSenzaNda(!!senzaNda);
       setShareLinkUrl(`${base}?s=${res.id}`); setLinkCopied(false);
@@ -3629,7 +3641,17 @@ export default function App() {
   const stat2 = useAnimatedCounter(LEAD_MODE ? 30 : 16, 1800, statsVisible);
   const stat3 = useAnimatedCounter(100, 2000, statsVisible);
 
-  if (COLLABORAZIONE && (user ? contoCollab?.utente !== user.id : IN_SPACCA_APP)) {
+  if (ACCESSO_APP && (!user || authScreen === "login")) {
+    return (
+      <main style={{ minHeight: "100vh", background: C.bg, color: C.dark, padding: "32px 20px", fontFamily: CE_SANS }}>
+        <p role="status">Apro il calcolatore con il tuo account della Community…</p>
+        <a href={URL_CHAT_COLLAB || SPACCA_COMMUNITY} style={{ color: C.accent }}>
+          {COLLABORAZIONE ? "Torna alla collaborazione" : "Torna alla Community"}
+        </a>
+      </main>
+    );
+  }
+  if (COLLABORAZIONE && user && contoCollab?.utente !== user.id) {
     return (
       <main style={{ minHeight: "100vh", background: C.bg, color: C.dark, padding: "32px 20px", fontFamily: CE_SANS }}>
         <h1 style={{ fontSize: 25, marginBottom: 12 }}>Conto economico Professional</h1>
@@ -4098,6 +4120,12 @@ export default function App() {
   // ============================================================
   if (authScreen === "projects" && user) {
     const loaded = archive?.userId === user.id;
+    const returnToCommunity = COMMUNITY_APP && historyRef.current.length <= 1;
+    const closeArchive = () => {
+      if (!returnToCommunity) { setAuthScreen(null); return; }
+      if (document.referrer.startsWith(SPACCA_COMMUNITY) && history.length > 1) history.back();
+      else location.replace("/dashboard");
+    };
     const ownProjects = loaded ? archive.own : [];
     const sharedProjects = loaded ? archive.shared : [];
     const locked = !!busyProject || switching;
@@ -4115,7 +4143,7 @@ export default function App() {
             <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
               {ADMIN_EMAILS.includes(user?.email) && <button onClick={() => setAuthScreen("admin")} style={{ background: "rgba(255,255,255,0.1)", color: "rgba(255,255,255,0.8)", border: "1px solid rgba(255,255,255,0.15)", borderRadius: 4, padding: "7px 10px", fontSize: 12, cursor: "pointer", fontFamily: "-apple-system, sans-serif", display: "flex", alignItems: "center", gap: 5 }} title="Admin Dashboard"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/></svg> Admin</button>}
               <button onClick={handleNewProject} style={{ background: C.accent, color: "#FFF", border: "none", borderRadius: 4, padding: "7px 14px", fontWeight: 600, fontSize: 12, cursor: "pointer", fontFamily: "-apple-system, sans-serif" }}>+ Nuova analisi</button>
-              <button onClick={() => setAuthScreen(null)} style={{ background: "rgba(255,255,255,0.08)", color: "rgba(255,255,255,0.7)", border: "1px solid rgba(255,255,255,0.15)", borderRadius: 4, padding: "7px 14px", fontWeight: 600, fontSize: 12, cursor: "pointer", fontFamily: "-apple-system, sans-serif" }}>Chiudi</button>
+              <button onClick={closeArchive} style={{ background: "rgba(255,255,255,0.08)", color: "rgba(255,255,255,0.7)", border: "1px solid rgba(255,255,255,0.15)", borderRadius: 4, padding: "7px 14px", fontWeight: 600, fontSize: 12, cursor: "pointer", fontFamily: "-apple-system, sans-serif" }}>{returnToCommunity ? "Community" : "Chiudi"}</button>
             </div>
           </div>
           <div style={{ height: 3, background: C.accent }} />
@@ -4249,11 +4277,11 @@ export default function App() {
               </div>
             </div>
           )}
-          <div style={{ borderTop: `1px solid ${C.border}`, marginTop: 32, paddingTop: 20, textAlign: "center" }}>
+          {!ACCESSO_APP && <div style={{ borderTop: `1px solid ${C.border}`, marginTop: 32, paddingTop: 20, textAlign: "center" }}>
             <button onClick={() => setShowDeleteAccount(true)} style={{ background: "none", border: "none", color: C.red, fontSize: 13, cursor: "pointer", fontFamily: "-apple-system, sans-serif", textDecoration: "underline", opacity: 0.7 }}>
               Cancella il mio account e tutti i dati
             </button>
-          </div>
+          </div>}
         </div>
         {/* RENAME PROJECT MODAL */}
         {renamingProject && (
@@ -4366,7 +4394,7 @@ export default function App() {
             <div style={{ height: 3, background: C.accent, width: `${progress}%`, transition: "width 0.4s ease" }} />
           </div>
           <div style={{ maxWidth: 600, margin: "0 auto", padding: "12px 24px", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-            <div onClick={() => setShowLanding(true)} style={{ display: "flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
+            <div onClick={handleLogo} style={{ display: "flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
               <LpBrandLogo size={18} />
               {!SPACCA && <div style={{ color: C.accent, fontWeight: 700, fontSize: 11, letterSpacing: 2.5, textTransform: "uppercase", fontFamily: "-apple-system, sans-serif" }}>LORENZO LOSETO</div>}
             </div>
@@ -4376,7 +4404,7 @@ export default function App() {
                 <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
                   <button onClick={() => { setAuthScreen("projects"); pushScreen("projects"); }} style={{ background: `rgba(${ACCENT_RGB},0.15)`, color: C.accent, border: "none", borderRadius: 4, padding: "4px 10px", fontSize: 11, fontWeight: 600, cursor: "pointer", fontFamily: "-apple-system, sans-serif" }}>I miei progetti</button>
                   {ADMIN_EMAILS.includes(user?.email) && <button onClick={() => setAuthScreen("admin")} style={{ background: `rgba(${NAVY_RGB},0.15)`, color: "#FFF", border: "none", borderRadius: 4, padding: "4px 8px", fontSize: 11, cursor: "pointer", fontFamily: "-apple-system, sans-serif", display: "flex", alignItems: "center" }} title="Admin Dashboard"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/></svg></button>}
-                  <button onClick={handleLogout} style={{ background: "none", border: "none", color: "#6B7B94", fontSize: 11, cursor: "pointer", fontFamily: "-apple-system, sans-serif" }}>Esci</button>
+                  {!ACCESSO_APP && <button onClick={handleLogout} style={{ background: "none", border: "none", color: "#6B7B94", fontSize: 11, cursor: "pointer", fontFamily: "-apple-system, sans-serif" }}>Esci</button>}
                 </div>
               ) : !user && !LEAD_MODE ? (
                 <button onClick={() => setAuthScreen("login")} style={{ background: "rgba(255,255,255,0.08)", color: "rgba(255,255,255,0.7)", border: "1px solid rgba(255,255,255,0.15)", borderRadius: 4, padding: "4px 10px", fontSize: 11, fontWeight: 600, cursor: "pointer", fontFamily: "-apple-system, sans-serif" }}>Accedi</button>
@@ -4495,7 +4523,7 @@ export default function App() {
       <div style={{ background: C.navy, paddingTop: "max(env(safe-area-inset-top), 14px)" }}>
         <div style={{ maxWidth: 960, margin: "0 auto", padding: "12px 16px", display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
           <div style={{ minWidth: 0, flex: 1 }}>
-            <div onClick={() => setShowLanding(true)} style={{ display: "flex", alignItems: "center", gap: 6, cursor: "pointer", marginBottom: 1 }}>
+            <div onClick={handleLogo} style={{ display: "flex", alignItems: "center", gap: 6, cursor: "pointer", marginBottom: 1 }}>
               <LpBrandLogo size={18} />
               {!SPACCA && <div style={{ color: C.accent, fontWeight: 700, fontSize: 10, letterSpacing: 2.5, textTransform: "uppercase", fontFamily: "-apple-system, sans-serif" }}>LORENZO LOSETO</div>}
             </div>
@@ -4521,7 +4549,7 @@ export default function App() {
             <button onClick={exportExcel} style={{ background: "rgba(26,127,55,0.15)", color: "#6FCF97", border: "1px solid rgba(26,127,55,0.3)", borderRadius: 4, padding: "6px 10px", fontWeight: 600, fontSize: 11, cursor: "pointer", fontFamily: "-apple-system, sans-serif" }}>Esporta Excel</button>
             {!contoCollab?.approvata && <button onClick={() => { setShowDash(false); setStep(0); }} style={{ background: "rgba(255,255,255,0.08)", color: "rgba(255,255,255,0.7)", border: "1px solid rgba(255,255,255,0.15)", borderRadius: 4, padding: "6px 10px", fontWeight: 600, fontSize: 11, cursor: "pointer", fontFamily: "-apple-system, sans-serif" }}>Modifica dati</button>}
             {user && isPro && <span title="Membro Spacca il Mattone Professional: sezioni professionali sbloccate" style={{ background: `rgba(${ACCENT_RGB},0.2)`, color: C.accent, borderRadius: 4, padding: "6px 8px", fontWeight: 700, fontSize: 10, letterSpacing: 1, fontFamily: "-apple-system, sans-serif" }}>PROFESSIONAL</span>}
-            {user && !COLLABORAZIONE && <button onClick={handleLogout} style={{ background: "none", border: "none", color: "#6B7B94", fontSize: 11, cursor: "pointer", fontFamily: "-apple-system, sans-serif", padding: "6px 4px" }}>Esci</button>}
+            {user && !ACCESSO_APP && !COLLABORAZIONE && <button onClick={handleLogout} style={{ background: "none", border: "none", color: "#6B7B94", fontSize: 11, cursor: "pointer", fontFamily: "-apple-system, sans-serif", padding: "6px 4px" }}>Esci</button>}
           </div>
         </div>
         <div style={{ height: 3, background: C.accent }} />
