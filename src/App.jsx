@@ -1,3 +1,5 @@
+import { calcola } from "./calcolo";
+import { CondividiPdf } from "./CondividiPdf";
 import { useState, useMemo, useCallback, useEffect, useRef, Fragment } from "react";
 import { createClient } from "@supabase/supabase-js";
 import { Capacitor } from "@capacitor/core";
@@ -3208,41 +3210,7 @@ export default function App() {
   // ============================================================
   // CALCULATIONS
   // ============================================================
-  const calc = useMemo(() => {
-    const d = data;
-    const costoRistTot = d.metratura * d.costoRistMq;
-    const buffer = costoRistTot * d.bufferPct;
-    const tasseAcquisto = d.prezzoAcquisto * d.tasseAcquistoPct;
-    const speseBancarie = d.speseBancarieSomma * d.speseBancariePct;
-    const interessi = d.interessiSomma * d.interessiPct;
-    const provvigioniIn = d.prezzoAcquisto * (d.provvigioniInPct || 0);
-    const altriCosti = d.allacciamentiUtenze + d.bolletteGasLuce + d.consulenzeTecniche + d.rendering + (d.imu || 0) + (d.speseCondominio || 0) + (d.notaio || 0) + provvigioniIn + speseBancarie + interessi;
-    const costiFraz = costoRistTot + d.oneriComunali + d.costiProfessionisti + buffer + tasseAcquisto + altriCosti;
-    const inv = d.prezzoAcquisto + costiFraz;
-    // Ricavo di vendita: due modalità — "al mq" (metratura × prezzo/mq) oppure
-    // "per alloggio" (somma dei prezzi decisi alloggio per alloggio).
-    const alloggiMode = d.venditaMode === "alloggi";
-    const alloggiTot = (d.alloggi || []).reduce((s, a) => s + (Number(a.prezzo) || 0), 0);
-    const numUnitaEff = alloggiMode ? Math.max(1, (d.alloggi || []).length) : d.numUnita;
-    const mqU = numUnitaEff > 0 ? d.metratura / numUnitaEff : 0;
-    const pMqAcq = d.metratura > 0 ? d.prezzoAcquisto / d.metratura : 0;
-    const ricTot = alloggiMode ? alloggiTot : d.metratura * d.prezzoVenditaMq;
-    const prezzoVenditaMqEff = d.metratura > 0 ? ricTot / d.metratura : 0;
-    const ricU = numUnitaEff > 0 ? ricTot / numUnitaEff : ricTot;
-    const prov = ricTot * d.provvigioniPct;
-    const ricNet = ricTot - prov;
-    const margine = ricNet - inv;
-    const roi = inv > 0 ? margine / inv : 0;
-    const roiAnn = inv > 0 && d.durataOp > 0 ? roi * (12 / d.durataOp) : 0;
-    const incMq = pMqAcq > 0 ? (prezzoVenditaMqEff - pMqAcq) / pMqAcq : 0;
-    function sc(vP, vC, mD) {
-      const cF = costiFraz * (1 + vC), i = d.prezzoAcquisto + cF;
-      const r = ricTot * (1 + vP), pr = r * d.provvigioniPct, m = r - pr - i;
-      const ms = Math.max(1, d.durataOp + mD), ro = i > 0 ? m / i : 0;
-      return { margine: m, roi: ro, roiAnn: i > 0 && ms > 0 ? ro * (12 / ms) : 0, durata: ms, investimento: i };
-    }
-    return { costoRistTot, buffer, tasseAcquisto, provvigioniIn, speseBancarie, interessi, altriCosti, costiFraz, inv, mqU, pMqAcq, ricU, ricTot, prezzoVenditaMqEff, numUnitaEff, alloggiTot, prov, ricNet, margine, roi, roiAnn, incMq, pess: sc(scenari.varPrezzoDown, scenari.varCostiUp, scenari.mesiExtra), real: sc(0, 0, 0), ott: sc(scenari.varPrezzoUp, scenari.varCostiDown, -scenari.mesiMeno) };
-  }, [data, scenari]);
+  const calc = useMemo(() => calcola(data, scenari), [data, scenari]);
   const verdict = calc.pess.margine > 0;
   const tipologiaOperazione = String(data.tipologiaOperazione || "").trim();
   const righeContoCollab = contoCollab ? [
@@ -3549,12 +3517,24 @@ export default function App() {
   // ============================================================
   const btnPrimary = { background: C.navy, color: "#FFF", border: "none", borderRadius: 6, padding: "11px 24px", fontWeight: 700, fontSize: 15, cursor: "pointer", fontFamily: "-apple-system, sans-serif", width: "100%" };
   const btnSecondary = { background: "transparent", color: C.accent, border: `1px solid ${C.accent}`, borderRadius: 6, padding: "10px 24px", fontWeight: 600, fontSize: 14, cursor: "pointer", fontFamily: "-apple-system, sans-serif", width: "100%" };
+  const vaiAllePlanimetrie = () => {
+    if (shareAsk.p) handleLoadProject(shareAsk.p);
+    setShareAsk(null);
+    setDashTab("risultati");
+    requestAnimationFrame(() => document.getElementById("planimetrie")?.scrollIntoView({ block: "start" }));
+  };
   // Finestra col link protetto: si apre dalla lista progetti e dal bottone Condividi della dashboard
   const shareAskModal = shareAsk ? (
           <div style={{ position: "fixed", top: 0, left: 0, right: 0, bottom: 0, background: `rgba(${NAVY_RGB},0.5)`, display: "flex", alignItems: "center", justifyContent: "center", zIndex: 9999 }} onClick={() => { if (!shareLinkLoading) setShareAsk(null); }}>
-            <div onClick={(e) => e.stopPropagation()} style={{ background: C.card, borderRadius: 10, padding: "28px 24px", maxWidth: 480, width: "90%", boxShadow: "0 8px 32px rgba(0,0,0,0.18)", border: `1px solid ${C.border}` }}>
-              <h3 style={{ color: C.dark, fontSize: 18, fontWeight: 700, margin: "0 0 6px" }}>Che link vuoi creare?</h3>
-              <p style={{ color: C.textMid, fontSize: 13, margin: "0 0 18px", fontFamily: "-apple-system, sans-serif" }}>{shareLinkLoading ? "Preparo il link..." : "Scegli come si apre il conto economico per chi riceve il link."}</p>
+            <div onClick={(e) => e.stopPropagation()} style={{ background: C.card, borderRadius: 10, maxHeight: "90dvh", overflowY: "auto", padding: "22px 18px", maxWidth: 480, width: "90%", boxShadow: "0 8px 32px rgba(0,0,0,0.18)", border: `1px solid ${C.border}` }}>
+              <h3 style={{ color: C.dark, fontSize: 18, fontWeight: 700, margin: "0 0 6px" }}>Condividi il business plan</h3>
+              <p style={{ color: C.textMid, fontSize: 13, margin: "0 0 18px", fontFamily: "-apple-system, sans-serif" }}>{shareLinkLoading ? "Preparo il link..." : "Invia il PDF oppure crea un link."}</p>
+              <CondividiPdf
+                data={shareAsk.p?.data ?? data} scenari={shareAsk.p?.scenari ?? scenari}
+                nome={shareAsk.p?.name || projectName} defaults={DEFAULT_DATA} scenariBase={DEFAULT_SCENARI}
+                busy={shareLinkLoading || pdfConverting} onPlans={vaiAllePlanimetrie}
+                inApp={COMMUNITY_APP} colors={C} buttonStyle={btnPrimary}
+              />
               <button disabled={shareLinkLoading} onClick={() => creaLinkCondiviso(shareAsk, false)} style={{ ...btnPrimary, textAlign: "left", padding: "14px 16px", opacity: shareLinkLoading ? 0.6 : 1 }}>
                 <span style={{ display: "block", fontSize: 15 }}>Link con NDA</span>
                 <span style={{ display: "block", fontSize: 12, fontWeight: 400, opacity: 0.85, marginTop: 3, lineHeight: 1.4 }}>Chi lo apre si identifica con il codice fiscale e firma la riservatezza.</span>
@@ -4823,7 +4803,7 @@ export default function App() {
           </div>
           </div>
           {/* PLANIMETRIA STATO DI FATTO */}
-          <div style={{ background: C.card, border: `1px solid ${C.border}`, borderRadius: 6, padding: 20, boxShadow: "0 1px 4px rgba(0,0,0,0.04)", marginTop: 16 }}>
+          <div id="planimetrie" style={{ scrollMarginTop: 16, background: C.card, border: `1px solid ${C.border}`, borderRadius: 6, padding: 20, boxShadow: "0 1px 4px rgba(0,0,0,0.04)", marginTop: 16 }}>
             <div style={{ color: C.dark, fontWeight: 700, fontSize: 14, marginBottom: 14, fontFamily: "-apple-system, sans-serif", borderBottom: `2px solid ${C.accent}`, paddingBottom: 6 }}>Planimetria stato di fatto</div>
             {data.planimetria ? (
               <div style={{ position: "relative" }}>
