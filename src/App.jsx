@@ -959,6 +959,34 @@ function ScenarioBlock({ title, subtitle, margine, roi, roiAnn, durata, investim
 // ============================================================
 // AUTH INPUT COMPONENT
 // ============================================================
+function GoogleButton({ disabled = false, beforeLogin, compact = false }) {
+  const [error, setError] = useState(false);
+  const startLogin = async () => {
+    if (beforeLogin && !beforeLogin()) return;
+    setError(false);
+    try {
+      const result = await DB.loginWithGoogle();
+      if (!result.ok) setError(true);
+    } catch {
+      setError(true);
+    }
+  };
+  return (
+    <div style={{ width: compact ? "auto" : "100%" }}>
+      <button type="button" disabled={disabled} onClick={startLogin}
+        style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 10, width: "100%",
+          minHeight: 46, padding: "11px 16px", background: "#fff", color: "#202124", border: "1px solid #aeb3ba",
+          borderRadius: 8, cursor: disabled ? "wait" : "pointer", font: "600 15px -apple-system, sans-serif" }}>
+        <svg width="18" height="18" viewBox="0 0 24 24"><path d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92a5.06 5.06 0 01-2.2 3.32v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.1z" fill="#4285F4"/><path d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" fill="#34A853"/><path d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z" fill="#FBBC05"/><path d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z" fill="#EA4335"/></svg>
+        Accedi con Google
+      </button>
+      {error && <div role="alert" style={{ background: C.redBg, color: C.red, padding: 8, marginTop: 6, fontSize: 14 }}>
+        Non riesco ad aprire Google. Controlla la connessione e riprova.
+      </div>}
+    </div>
+  );
+}
+
 function AuthInput({ label, type = "text", value, onChange, placeholder, autoFocus }) {
   const ref = useRef(null);
   const [showPw, setShowPw] = useState(false);
@@ -2828,9 +2856,11 @@ export default function App() {
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const handleLogout = async () => { DB.trackEvent("logout"); await DB.logout(); setUser(null); setAuthScreen(COLLABORAZIONE ? "login" : null); };
+  const canSwitchAccount = () => !editingProjectId || saveStatus !== "saving" ||
+    confirm("Vuoi cambiare account? Le modifiche non salvate andranno perse.");
   const switchAccount = async () => {
     if (switching || actionRef.current) return;
-    if (editingProjectId && saveStatus === "saving" && !confirm("Vuoi cambiare account? Le modifiche non salvate andranno perse.")) return;
+    if (!canSwitchAccount()) return;
     setSwitching(true);
     try {
       const { error } = await supabase.auth.signOut({ scope: "local" });
@@ -2843,7 +2873,10 @@ export default function App() {
       alert("Non riesco a cambiare account. Controlla la connessione e riprova.");
     }
   };
-  const handleLandingCTA = (goToAuth = false) => { setShowLanding(false); if (goToAuth) setAuthScreen("login"); };
+  const handleLandingCTA = (goToAuth = false) => {
+    setShowLanding(false);
+    if (goToAuth) { setAuthScreen("login"); window.scrollTo(0, 0); }
+  };
 
   // ── Barra "anteprima flusso" INTERNA al calcolatore (solo ?flow=1, solo Lorenzo) ──
   // Salta a ogni schermata del wizard (Welcome → 5 passaggi → Dati → Risultato)
@@ -3661,6 +3694,7 @@ export default function App() {
                 {LEAD_MODE ? "Non comprare un immobile senza aver fatto i conti. Inserisci i dati e scopri subito margine, ROI e i costi reali dell'operazione, come un operatore con 20 anni di esperienza. Gratis." : "Crea il conto economico della tua operazione immobiliare e condividilo con partner, finanziatori e collaboratori. Chi accede si identifica con codice fiscale e firma un impegno di riservatezza."}
               </p>
               <div style={{ display: "flex", gap: 12, flexWrap: "wrap", animation: "lp-fadeUp 0.8s ease-out 0.35s both" }}>
+                {!LEAD_MODE && !user && !IN_SPACCA_APP && !isNative && <GoogleButton compact={!isMobile} />}
                 <button onClick={() => handleLandingCTA(false)} style={{ background: C.accent, color: "#FFF", border: "none", borderRadius: 8, padding: isMobile ? "14px 28px" : "16px 36px", fontWeight: 700, fontSize: isMobile ? 15 : 16, cursor: "pointer", fontFamily: "-apple-system, sans-serif", boxShadow: `0 4px 20px rgba(${ACCENT_RGB},0.4)` }}>
                   {LEAD_MODE ? "Calcola la tua operazione →" : "Crea il tuo primo progetto →"}
                 </button>
@@ -3915,8 +3949,8 @@ export default function App() {
   if (authScreen === "login" || authScreen === "register") {
     const isLogin = authScreen === "login";
     return (
-      <div style={{ background: C.bg, minHeight: "100vh", fontFamily: "'Georgia', serif", display: "flex", alignItems: "center", justifyContent: "center" }}>
-        <div style={{ background: C.card, borderRadius: 10, padding: "36px 32px", maxWidth: 400, width: "90%", border: `1px solid ${C.border}`, boxShadow: "0 4px 24px rgba(0,0,0,0.08)" }}>
+      <div style={{ background: C.bg, paddingBottom: cookieBannerDismissed ? 0 : 104, minHeight: "100vh", fontFamily: "'Georgia', serif", display: "flex", alignItems: "center", justifyContent: "center" }}>
+        <div style={{ background: C.card, borderRadius: 10, padding: isMobile ? "24px 18px" : "36px 32px", maxWidth: 400, width: "90%", border: `1px solid ${C.border}`, boxShadow: "0 4px 24px rgba(0,0,0,0.08)" }}>
           <div style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 8, marginBottom: 20 }}>
             <LpBrandLogo size={28} />
             {!SPACCA && <div style={{ color: C.accent, fontWeight: 800, fontSize: 14, letterSpacing: 3, textTransform: "uppercase", fontFamily: "-apple-system, sans-serif" }}>LORENZO LOSETO</div>}
@@ -3928,9 +3962,22 @@ export default function App() {
             {isLogin ? "Accedi per gestire e condividere i tuoi conti economici in sicurezza" : "Crea un account per condividere le tue analisi con protezione NDA"}
           </p>
           {authError && <div style={{ background: C.redBg, color: C.red, padding: "8px 12px", borderRadius: 4, fontSize: 13, marginBottom: 14, fontFamily: "-apple-system, sans-serif" }}>{authError}</div>}
+          <GoogleButton />
+          <button onClick={async () => await DB.loginWithApple()} style={{ ...btnSecondary, display: "flex", alignItems: "center", justifyContent: "center", gap: 10, marginTop: 8, background: "#000", color: "#FFF", border: "1px solid #333" }}>
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="#FFF"><path d="M17.05 20.28c-.98.95-2.05.88-3.08.4-1.09-.5-2.08-.48-3.24 0-1.44.62-2.2.44-3.06-.4C2.79 15.25 3.51 7.59 9.05 7.31c1.35.07 2.29.74 3.08.8 1.18-.24 2.31-.93 3.57-.84 1.51.12 2.65.72 3.4 1.8-3.12 1.87-2.38 5.98.48 7.13-.57 1.5-1.31 2.99-2.54 4.09zM12.03 7.25c-.15-2.23 1.66-4.07 3.74-4.25.29 2.58-2.34 4.5-3.74 4.25z"/></svg>
+            Continua con Apple
+          </button>
+          <p style={{ color: C.textLight, fontSize: 11, textAlign: "center", margin: "10px 0 0", fontFamily: "-apple-system, sans-serif", lineHeight: 1.4 }}>
+            Accedendo con Google o Apple, i tuoi dati di profilo (nome ed email) saranno condivisi con il provider per l'autenticazione. Consulta la <span onClick={() => setShowPrivacy(true)} style={{ color: C.accent, textDecoration: "underline", cursor: "pointer" }}>Privacy Policy</span>.
+          </p>
+          <div style={{ display: "flex", alignItems: "center", gap: 12, margin: "18px 0" }}>
+            <div style={{ flex: 1, height: 1, background: C.border }} />
+            <span style={{ color: C.textLight, fontSize: 12, fontFamily: "-apple-system, sans-serif" }}>oppure</span>
+            <div style={{ flex: 1, height: 1, background: C.border }} />
+          </div>
           <div onKeyDown={(e) => e.key === "Enter" && (isLogin ? handleLogin() : handleRegister())}>
-            {!isLogin && <AuthInput label="Nome completo" value={authForm.name} onChange={(v) => setAuthForm((p) => ({ ...p, name: v }))} placeholder="Mario Rossi" autoFocus />}
-            <AuthInput label="Email" type="email" value={authForm.email} onChange={(v) => setAuthForm((p) => ({ ...p, email: v }))} placeholder="mario@email.com" autoFocus={isLogin} />
+            {!isLogin && <AuthInput label="Nome completo" value={authForm.name} onChange={(v) => setAuthForm((p) => ({ ...p, name: v }))} placeholder="Mario Rossi" autoFocus={!isMobile} />}
+            <AuthInput label="Email" type="email" value={authForm.email} onChange={(v) => setAuthForm((p) => ({ ...p, email: v }))} placeholder="mario@email.com" autoFocus={isLogin && !isMobile} />
             <AuthInput label="Password" type="password" value={authForm.password} onChange={(v) => setAuthForm((p) => ({ ...p, password: v }))} placeholder="••••••••" />
           </div>
           {!isLogin && (
@@ -3966,22 +4013,6 @@ export default function App() {
             </div>
           )}
           <button onClick={isLogin ? handleLogin : handleRegister} style={btnPrimary}>{isLogin ? "Accedi" : "Crea account"}</button>
-          <div style={{ display: "flex", alignItems: "center", gap: 12, margin: "18px 0" }}>
-            <div style={{ flex: 1, height: 1, background: C.border }} />
-            <span style={{ color: C.textLight, fontSize: 12, fontFamily: "-apple-system, sans-serif" }}>oppure</span>
-            <div style={{ flex: 1, height: 1, background: C.border }} />
-          </div>
-          <p style={{ color: C.textLight, fontSize: 11, textAlign: "center", margin: "0 0 10px", fontFamily: "-apple-system, sans-serif", lineHeight: 1.4 }}>
-            Accedendo con Google o Apple, i tuoi dati di profilo (nome ed email) saranno condivisi con il provider per l'autenticazione. Consulta la <span onClick={() => setShowPrivacy(true)} style={{ color: C.accent, textDecoration: "underline", cursor: "pointer" }}>Privacy Policy</span>.
-          </p>
-          <button onClick={async () => await DB.loginWithGoogle()} style={{ ...btnSecondary, display: "flex", alignItems: "center", justifyContent: "center", gap: 10 }}>
-            <svg width="18" height="18" viewBox="0 0 24 24"><path d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92a5.06 5.06 0 01-2.2 3.32v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.1z" fill="#4285F4"/><path d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" fill="#34A853"/><path d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z" fill="#FBBC05"/><path d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z" fill="#EA4335"/></svg>
-            Continua con Google
-          </button>
-          <button onClick={async () => await DB.loginWithApple()} style={{ ...btnSecondary, display: "flex", alignItems: "center", justifyContent: "center", gap: 10, marginTop: 8, background: "#000", color: "#FFF", border: "1px solid #333" }}>
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="#FFF"><path d="M17.05 20.28c-.98.95-2.05.88-3.08.4-1.09-.5-2.08-.48-3.24 0-1.44.62-2.2.44-3.06-.4C2.79 15.25 3.51 7.59 9.05 7.31c1.35.07 2.29.74 3.08.8 1.18-.24 2.31-.93 3.57-.84 1.51.12 2.65.72 3.4 1.8-3.12 1.87-2.38 5.98.48 7.13-.57 1.5-1.31 2.99-2.54 4.09zM12.03 7.25c-.15-2.23 1.66-4.07 3.74-4.25.29 2.58-2.34 4.5-3.74 4.25z"/></svg>
-            Continua con Apple
-          </button>
           <div style={{ textAlign: "center", marginTop: 16 }}>
             <button onClick={() => { setAuthScreen(isLogin ? "register" : "login"); setAuthError(""); }} style={{ background: "none", border: "none", color: C.accent, fontSize: 13, cursor: "pointer", fontFamily: "-apple-system, sans-serif" }}>
               {isLogin ? "Non hai un account? Registrati" : "Hai già un account? Accedi"}
@@ -4098,6 +4129,7 @@ export default function App() {
               style={{ background: C.card, border: "1px solid " + C.border, color: C.accent, fontWeight: 700, padding: "12px", borderRadius: 8, cursor: "pointer" }}>
               {switching ? "Attendi…" : "Cambia account"}
             </button>}
+            {!IN_SPACCA_APP && !isNative && <GoogleButton disabled={locked} beforeLogin={canSwitchAccount} compact={!isMobile} />}
           </div>
           {loaded && archive.error && <div role="alert" style={{ marginBottom: 20, color: C.red }}>
             {archive.error} <button onClick={reloadArchive} style={{ ...btnPrimary, width: "auto", padding: "10px 18px" }}>Riprova</button>
