@@ -86,6 +86,11 @@ if (!isNative && !IN_SPACCA_APP && typeof document !== "undefined") {
   }
 }
 
+// Le due planimetrie in data possono pesare diversi MB per conto.
+const PROJECT_INDEX = "id,name,owner_name,updated_at,prezzoAcquisto:data->>prezzoAcquisto,metratura:data->>metratura,numUnita:data->>numUnita";
+const ARCHIVIO = APP_MODE && !COLLABORAZIONE && !new URLSearchParams(location.search).has("s")
+  && new URLSearchParams(location.search).get("archivio") === "1";
+
 const DB = {
   _user: null,
   async _getUser() {
@@ -132,7 +137,7 @@ const DB = {
     }
     const { error } = await supabase.auth.signInWithOAuth({
       provider: "google",
-      options: { redirectTo: ritornoOAuth() }
+      options: { redirectTo: ritornoOAuth(), queryParams: { prompt: "select_account" } }
     });
     if (error) return { ok: false, error: error.message };
     return { ok: true };
@@ -200,20 +205,28 @@ const DB = {
       return { ok: true, project: data };
     }
   },
-  async getProjects() {
-    if (!this._user) return [];
-    const { data: own } = await supabase.from("projects").select("*").eq("owner_id", this._user.id).order("updated_at", { ascending: false });
-    const { data: shares } = await supabase.from("project_shares").select("project_id, permission").eq("shared_with_email", this._user.email);
-    let shared = [];
-    if (shares && shares.length > 0) {
-      const ids = shares.map((s) => s.project_id);
-      const { data: shProjects } = await supabase.from("projects").select("*").in("id", ids).order("updated_at", { ascending: false });
-      shared = (shProjects || []).map((p) => {
-        const sh = shares.find((s) => s.project_id === p.id);
-        return { ...p, _shared: true, _permission: sh?.permission || "view" };
-      });
-    }
-    return [...(own || []), ...shared];
+  async getOwnProjects(user) {
+    const { data, error } = await supabase.from("projects").select(PROJECT_INDEX)
+      .eq("owner_id", user.id).order("updated_at", { ascending: false });
+    if (error) throw error;
+    return data;
+  },
+  async getSharedProjects(user) {
+    if (!user.email) return [];
+    const { data: shares, error } = await supabase.from("project_shares")
+      .select("project_id, permission").eq("shared_with_email", user.email);
+    if (error) throw error;
+    if (!shares.length) return [];
+    const permissions = new Map(shares.map(s => [s.project_id, s.permission]));
+    const { data, error: detailError } = await supabase.from("projects").select(PROJECT_INDEX)
+      .in("id", [...permissions.keys()]).order("updated_at", { ascending: false });
+    if (detailError) throw detailError;
+    return data.map(p => ({ ...p, _shared: true, _permission: permissions.get(p.id) || "view" }));
+  },
+  async getProject(summary) {
+    const { data, error } = await supabase.from("projects").select("*").eq("id", summary.id).single();
+    if (error || !data?.data) throw error || new Error("Conto non disponibile");
+    return { ...data, _shared: summary._shared, _permission: summary._permission };
   },
   async deleteProject(pid) {
     const { error } = await supabase.from("projects").delete().eq("id", pid);
@@ -2383,9 +2396,14 @@ export function ContoEconomicoPage() {
 export default function App() {
   // AUTH STATE
   const [user, setUser] = useState(() => DB.getUser());
-  const [projectsList, setProjectsList] = useState([]);
+  const [archive, setArchive] = useState(null);
+  const [revision, setRevision] = useState(0);
+  const reloadArchive = () => setRevision(n => n + 1);
+  const [busyProject, setBusyProject] = useState(null);
+  const [switching, setSwitching] = useState(false);
+  const actionRef = useRef(null);
   const [sharesForModal, setSharesForModal] = useState([]);
-  const [authScreen, setAuthScreen] = useState(() => COLLABORAZIONE && !IN_SPACCA_APP && !DB.getUser() ? "login" : null);
+  const [authScreen, setAuthScreen] = useState(() => ARCHIVIO || (COLLABORAZIONE && !IN_SPACCA_APP && !user) ? "login" : null);
   const authScreenRef = useRef(null);
   const setAuthScreenTracked = (v) => { authScreenRef.current = v; setAuthScreen(v); };
   const [authForm, setAuthForm] = useState(() => {
@@ -2669,7 +2687,7 @@ export default function App() {
   const [expandedVisitors, setExpandedVisitors] = useState({});
   // LANDING STATE
   const [showLanding, setShowLanding] = useState(() => {
-    if (COLLABORAZIONE) return false;
+    if (COLLABORAZIONE || ARCHIVIO) return false;
     if (LEAD_MODE && !__sharedId) {
       try { if (localStorage.getItem("ll_lead_captured") === "1" && localStorage.getItem("ll_calc_state")) return false; } catch {}
     }
@@ -2763,7 +2781,12 @@ export default function App() {
       } else {
         localStorage.removeItem("frazio_remember");
       }
-      setUser(res.user); setAuthScreen(null); setAuthForm({ name: "", email: "", password: "" }); DB.trackEvent("login", { method: "email" });
+      setUser(res.user);
+      if (ARCHIVIO) {
+        setAuthScreen("projects");
+        historyRef.current = ["projects"];
+      } else setAuthScreen(null);
+      setAuthForm({ name: "", email: "", password: "" }); DB.trackEvent("login", { method: "email" });
     }
     else setAuthError(res.error);
   };
@@ -2805,6 +2828,21 @@ export default function App() {
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const handleLogout = async () => { DB.trackEvent("logout"); await DB.logout(); setUser(null); setAuthScreen(COLLABORAZIONE ? "login" : null); };
+  const switchAccount = async () => {
+    if (switching || actionRef.current) return;
+    if (editingProjectId && saveStatus === "saving" && !confirm("Vuoi cambiare account? Le modifiche non salvate andranno perse.")) return;
+    setSwitching(true);
+    try {
+      const { error } = await supabase.auth.signOut({ scope: "local" });
+      if (error) throw error;
+      try { localStorage.removeItem("frazio_remember"); } catch {}
+      // Riparti senza dati del conto precedente, lasciando attive le altre sessioni.
+      window.location.replace(window.location.pathname + "?app=1&archivio=1");
+    } catch {
+      setSwitching(false);
+      alert("Non riesco a cambiare account. Controlla la connessione e riprova.");
+    }
+  };
   const handleLandingCTA = (goToAuth = false) => { setShowLanding(false); if (goToAuth) setAuthScreen("login"); };
 
   // ── Barra "anteprima flusso" INTERNA al calcolatore (solo ?flow=1, solo Lorenzo) ──
@@ -2901,8 +2939,7 @@ export default function App() {
     setDeleteAccountLoading(true);
     try {
       // 1. Cancella condivisioni dei progetti dell'utente
-      const projects = await DB.getProjects();
-      const ownProjects = projects.filter(p => !p._shared);
+      const ownProjects = await DB.getOwnProjects(user);
       for (const p of ownProjects) {
         // Cancella condivisioni
         await supabase.from("project_shares").delete().eq("project_id", p.id);
@@ -3061,31 +3098,62 @@ export default function App() {
     });
     DB.trackEvent("snapshot_view", { visitor_email: gateForm.email?.trim() || "" });
   };
-  // Load projects and their visitors when opening projects screen
+  // L'archivio vuoto è uno stato valido solo dopo una lettura riuscita.
   useEffect(() => {
-    if (authScreen === "projects" && user) {
-      DB.getProjects().then(async (projects) => {
-        setProjectsList(projects);
-        // Carica visitatori per ogni progetto
-        const ownProjects = projects.filter(p => !p._shared);
-        if (ownProjects.length === 0) return;
-        const ids = ownProjects.map(p => p.id);
-        const { data: visitors } = await supabase
-          .from("snapshot_visitors")
-          .select("*, shared_snapshots!inner(project_id)")
-          .in("shared_snapshots.project_id", ids)
-          .order("visited_at", { ascending: false });
-        if (visitors) {
-          const byProject = {};
-          visitors.forEach(v => {
-            const pid = v.shared_snapshots?.project_id;
-            if (pid) { if (!byProject[pid]) byProject[pid] = []; byProject[pid].push(v); }
-          });
-          setProjectVisitors(byProject);
-        }
+    if (authScreen !== "projects" || !user) return;
+    let active = true;
+    setArchive(null);
+    setBusyProject(null);
+    setProjectVisitors({});
+    Promise.allSettled([DB.getOwnProjects(user), DB.getSharedProjects(user)]).then(async ([own, shared]) => {
+      if (!active) return;
+      const error = own.status === "rejected" ? "Non riesco a caricare i tuoi conti economici."
+        : shared.status === "rejected" ? "Non riesco a caricare i conti condivisi con te." : "";
+      setArchive({ userId: user.id, own: own.value || [], shared: shared.value || [], error });
+      if (!own.value?.length) return;
+      const { data: visitors } = await supabase.from("snapshot_visitors")
+        .select("*, shared_snapshots!inner(project_id)")
+        .in("shared_snapshots.project_id", own.value.map(p => p.id))
+        .order("visited_at", { ascending: false });
+      if (!active || !visitors) return;
+      const byProject = {};
+      visitors.forEach(v => {
+        const pid = v.shared_snapshots?.project_id;
+        if (pid) (byProject[pid] ||= []).push(v);
       });
+      setProjectVisitors(byProject);
+    });
+    return () => { active = false; actionRef.current = null; setArchive(null); };
+  }, [authScreen, user?.id, user?.email, revision]);
+
+  const withProject = async (summary, action) => {
+    if (actionRef.current || switching) return;
+    const token = Symbol();
+    actionRef.current = token;
+    setBusyProject(summary.id);
+    const current = () => actionRef.current === token && DB._user?.id === user.id;
+    try {
+      const project = await DB.getProject(summary);
+      if (!current()) return;
+      if (action === "open") handleLoadProject(project);
+      else if (action === "share") setShareAsk({ p: project });
+      else if (action === "duplicate") {
+        const result = await DB.saveProject({ name: "Copia di " + project.name, data: project.data,
+          scenari: project.scenari, comparabili: project.comparabili, ristItems: project.rist_items });
+        if (!current()) return;
+        if (!result.ok) throw new Error(result.error);
+        DB.trackEvent("project_duplicate", { source_project_id: project.id, new_project_id: result.project.id });
+        handleLoadProject(result.project);
+      }
+    } catch {
+      if (current()) alert("Non riesco a completare l’operazione. Controlla la connessione e riprova.");
+    } finally {
+      if (actionRef.current === token) {
+        actionRef.current = null;
+        setBusyProject(null);
+      }
     }
-  }, [authScreen, user]);
+  };
   // Load shares when opening share modal
   useEffect(() => {
     if (shareModal && user) { DB.getShares(shareModal).then(setSharesForModal); }
@@ -3538,6 +3606,7 @@ export default function App() {
       </main>
     );
   }
+  if (switching) return <div role="status" style={{ padding: 24 }}>Cambio account in corso…</div>;
   if (showLanding && !__sharedId) {
     const sectionPad = { maxWidth: 1200, margin: "0 auto", padding: isMobile ? "48px 20px" : "80px 24px" };
     const overline = { color: C.accent, fontSize: 11, fontWeight: 700, letterSpacing: 3, textTransform: "uppercase", marginBottom: 12, fontFamily: "-apple-system, sans-serif" };
@@ -3997,9 +4066,10 @@ export default function App() {
   // PROJECTS SCREEN (I MIEI CONTI ECONOMICI)
   // ============================================================
   if (authScreen === "projects" && user) {
-    const projects = projectsList;
-    const ownProjects = projects.filter((p) => !p._shared);
-    const sharedProjects = projects.filter((p) => p._shared);
+    const loaded = archive?.userId === user.id;
+    const ownProjects = loaded ? archive.own : [];
+    const sharedProjects = loaded ? archive.shared : [];
+    const locked = !!busyProject || switching;
     return (
       <div style={{ background: C.bg, minHeight: "100vh", fontFamily: "'Georgia', serif" }}>
         <div style={{ background: C.navy, paddingTop: "max(env(safe-area-inset-top), 14px)" }}>
@@ -4020,11 +4090,24 @@ export default function App() {
           <div style={{ height: 3, background: C.accent }} />
         </div>
         <div style={{ maxWidth: 800, margin: "0 auto", padding: "24px 16px" }}>
-          {projects.length === 0 ? (
+          <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 8, marginBottom: 20, fontFamily: "-apple-system, sans-serif" }}>
+            <div style={{ color: C.textMid, fontSize: 13, overflowWrap: "anywhere" }}>
+              Account attivo<br /><strong style={{ color: C.dark }}>{user.email || "Accesso con telefono"}</strong>
+            </div>
+            {!IN_SPACCA_APP && !isNative && <button disabled={locked} onClick={switchAccount}
+              style={{ background: C.card, border: "1px solid " + C.border, color: C.accent, fontWeight: 700, padding: "12px", borderRadius: 8, cursor: "pointer" }}>
+              {switching ? "Attendi…" : "Cambia account"}
+            </button>}
+          </div>
+          {loaded && archive.error && <div role="alert" style={{ marginBottom: 20, color: C.red }}>
+            {archive.error} <button onClick={reloadArchive} style={{ ...btnPrimary, width: "auto", padding: "10px 18px" }}>Riprova</button>
+          </div>}
+          {!loaded ? <div role="status">Carico i conti economici…</div>
+            : !archive.error && !ownProjects.length && !sharedProjects.length ? (
             <div style={{ textAlign: "center", padding: "60px 20px" }}>
               <div style={{ fontSize: 40, marginBottom: 16 }}>📋</div>
               <div style={{ color: C.dark, fontSize: 18, fontWeight: 700, marginBottom: 8 }}>Nessun conto economico salvato</div>
-              <div style={{ color: C.textMid, fontSize: 14, marginBottom: 24, fontFamily: "-apple-system, sans-serif" }}>Crea una nuova analisi e salvala per ritrovarla qui.</div>
+              <div style={{ color: C.textMid, fontSize: 14, marginBottom: 24, fontFamily: "-apple-system, sans-serif" }}>Se hai già salvato dei conti, verifica l’account indicato sopra.</div>
               <button onClick={handleNewProject} style={{ ...btnPrimary, width: "auto", padding: "11px 32px" }}>Crea nuova analisi</button>
             </div>
           ) : (
@@ -4054,22 +4137,23 @@ export default function App() {
                       <div style={{ color: C.textMid, fontSize: 12, fontFamily: "-apple-system, sans-serif" }}>
                         {isShared ? `Condiviso da ${p.owner_name}` : `Aggiornato: ${new Date(p.updated_at).toLocaleDateString("it-IT", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" })}`}
                       </div>
-                      {p.data && (
+                      {p.metratura != null && (
                         <div style={{ marginTop: 6, display: "flex", gap: 12, flexWrap: "wrap" }}>
-                          <span style={{ color: C.textLight, fontSize: 11, fontFamily: "-apple-system, sans-serif" }}>Acquisto: {fmtEur(p.data.prezzoAcquisto || 0)}</span>
-                          <span style={{ color: C.textLight, fontSize: 11, fontFamily: "-apple-system, sans-serif" }}>{p.data.metratura || 0} mq</span>
-                          <span style={{ color: C.textLight, fontSize: 11, fontFamily: "-apple-system, sans-serif" }}>{p.data.numUnita || 0} unità</span>
+                          <span style={{ color: C.textLight, fontSize: 11, fontFamily: "-apple-system, sans-serif" }}>Acquisto: {fmtEur(p.prezzoAcquisto || 0)}</span>
+                          <span style={{ color: C.textLight, fontSize: 11, fontFamily: "-apple-system, sans-serif" }}>{p.metratura || 0} mq</span>
+                          <span style={{ color: C.textLight, fontSize: 11, fontFamily: "-apple-system, sans-serif" }}>{p.numUnita || 0} unità</span>
                         </div>
                       )}
                     </div>
-                    <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
-                      <button onClick={() => handleLoadProject(p)} style={{ background: C.navy, color: "#FFF", border: "none", borderRadius: 4, padding: "7px 14px", fontWeight: 600, fontSize: 12, cursor: "pointer", fontFamily: "-apple-system, sans-serif" }}>Apri</button>
+                    <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+                      {busyProject === p.id && <span role="status" style={{ width: "100%", fontSize: 13 }}>Carico il conto…</span>}
+                      <button disabled={locked} onClick={() => withProject(p, "open")} style={{ background: C.navy, color: "#FFF", border: "none", borderRadius: 4, padding: "7px 14px", fontWeight: 600, fontSize: 12, cursor: "pointer", fontFamily: "-apple-system, sans-serif" }}>Apri</button>
                       {!isShared && (
                         <>
-                          <button onClick={() => { setRenamingProject(p); setRenameValue(p.name); }} style={{ background: `rgba(${NAVY_RGB},0.06)`, color: C.textMid, border: `1px solid ${C.borderDark}`, borderRadius: 4, padding: "7px 10px", fontSize: 12, cursor: "pointer", fontFamily: "-apple-system, sans-serif" }} title="Rinomina"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 013 3L12 15l-4 1 1-4 9.5-9.5z"/></svg></button>
-                          <button onClick={async () => { const res = await DB.saveProject({ name: "Copia di " + p.name, data: p.data ? { ...p.data } : {}, scenari: p.scenari ? { ...p.scenari } : {}, comparabili: p.comparabili ? [...p.comparabili] : [], ristItems: p.rist_items ? [...p.rist_items] : [] }); if (res.ok) { DB.trackEvent("project_duplicate", { source_project_id: p.id, new_project_id: res.project.id }); handleLoadProject(res.project); } else { alert("Errore: " + res.error); } }} style={{ background: `rgba(${NAVY_RGB},0.06)`, color: C.textMid, border: `1px solid ${C.borderDark}`, borderRadius: 4, padding: "7px 10px", fontSize: 12, cursor: "pointer", fontFamily: "-apple-system, sans-serif" }} title="Duplica"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/></svg></button>
-                          <button onClick={() => setShareAsk({ p })} style={{ background: `rgba(${ACCENT_RGB},0.1)`, color: C.accent, border: `1px solid ${C.accent}`, borderRadius: 4, padding: "7px 14px", fontWeight: 600, fontSize: 12, cursor: "pointer", fontFamily: "-apple-system, sans-serif" }}>{shareLinkLoading ? "..." : "Condividi"}</button>
-                          <button onClick={async () => { if (confirm("Eliminare questo conto economico?")) { await DB.deleteProject(p.id); DB.trackEvent("project_delete", { project_id: p.id }); const updated = await DB.getProjects(); setProjectsList(updated); } }} style={{ background: "rgba(200,35,51,0.08)", color: C.red, border: "1px solid rgba(200,35,51,0.2)", borderRadius: 4, padding: "7px 10px", fontWeight: 600, fontSize: 12, cursor: "pointer", fontFamily: "-apple-system, sans-serif" }}>✕</button>
+                          <button disabled={locked} onClick={() => { setRenamingProject(p); setRenameValue(p.name); }} style={{ background: `rgba(${NAVY_RGB},0.06)`, color: C.textMid, border: `1px solid ${C.borderDark}`, borderRadius: 4, padding: "7px 10px", fontSize: 12, cursor: "pointer", fontFamily: "-apple-system, sans-serif" }} title="Rinomina"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 013 3L12 15l-4 1 1-4 9.5-9.5z"/></svg></button>
+                          <button disabled={locked} onClick={() => withProject(p, "duplicate")} style={{ background: `rgba(${NAVY_RGB},0.06)`, color: C.textMid, border: `1px solid ${C.borderDark}`, borderRadius: 4, padding: "7px 10px", fontSize: 12, cursor: "pointer", fontFamily: "-apple-system, sans-serif" }} title="Duplica"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/></svg></button>
+                          <button disabled={locked} onClick={() => withProject(p, "share")} style={{ background: `rgba(${ACCENT_RGB},0.1)`, color: C.accent, border: `1px solid ${C.accent}`, borderRadius: 4, padding: "7px 14px", fontWeight: 600, fontSize: 12, cursor: "pointer", fontFamily: "-apple-system, sans-serif" }}>{shareLinkLoading ? "..." : "Condividi"}</button>
+                          <button disabled={locked} onClick={async () => { if (confirm("Eliminare questo conto economico?")) { if (!(await DB.deleteProject(p.id)).ok) return alert("Non riesco a eliminare il conto. Riprova."); DB.trackEvent("project_delete", { project_id: p.id }); reloadArchive(); } }} style={{ background: "rgba(200,35,51,0.08)", color: C.red, border: "1px solid rgba(200,35,51,0.2)", borderRadius: 4, padding: "7px 10px", fontWeight: 600, fontSize: 12, cursor: "pointer", fontFamily: "-apple-system, sans-serif" }}>✕</button>
                         </>
                       )}
                     </div>
@@ -4146,13 +4230,13 @@ export default function App() {
               <h3 style={{ color: C.dark, fontSize: 18, fontWeight: 700, margin: "0 0 16px" }}>Rinomina progetto</h3>
               <input
                 type="text" value={renameValue} onChange={(e) => setRenameValue(e.target.value)} autoFocus
-                onKeyDown={(e) => { if (e.key === "Enter" && renameValue.trim()) { DB.renameProject(renamingProject.id, renameValue.trim()).then(async (res) => { if (res.ok) { const updated = await DB.getProjects(); setProjectsList(updated); setRenamingProject(null); } }); } }}
+                onKeyDown={(e) => { if (e.key === "Enter" && renameValue.trim()) { DB.renameProject(renamingProject.id, renameValue.trim()).then(async (res) => { if (res.ok) { reloadArchive(); setRenamingProject(null); } }); } }}
                 style={{ width: "100%", boxSizing: "border-box", padding: "10px 14px", border: `1px solid ${C.borderDark}`, borderRadius: 6, fontSize: 15, color: C.dark, outline: "none", fontFamily: "-apple-system, sans-serif", background: C.bg }}
                 placeholder="Nome del progetto"
               />
               <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 16 }}>
                 <button onClick={() => setRenamingProject(null)} style={{ background: "transparent", color: C.textMid, border: `1px solid ${C.borderDark}`, borderRadius: 6, padding: "8px 16px", fontWeight: 600, fontSize: 13, cursor: "pointer", fontFamily: "-apple-system, sans-serif" }}>Annulla</button>
-                <button onClick={async () => { if (renameValue.trim()) { const res = await DB.renameProject(renamingProject.id, renameValue.trim()); if (res.ok) { const updated = await DB.getProjects(); setProjectsList(updated); setRenamingProject(null); } } }} style={{ background: C.navy, color: "#FFF", border: "none", borderRadius: 6, padding: "8px 16px", fontWeight: 700, fontSize: 13, cursor: "pointer", fontFamily: "-apple-system, sans-serif" }}>Salva</button>
+                <button onClick={async () => { if (renameValue.trim()) { const res = await DB.renameProject(renamingProject.id, renameValue.trim()); if (res.ok) { reloadArchive(); setRenamingProject(null); } } }} style={{ background: C.navy, color: "#FFF", border: "none", borderRadius: 6, padding: "8px 16px", fontWeight: 700, fontSize: 13, cursor: "pointer", fontFamily: "-apple-system, sans-serif" }}>Salva</button>
               </div>
             </div>
           </div>
